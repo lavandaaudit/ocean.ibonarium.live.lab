@@ -1,4 +1,4 @@
-/* Ibonarium Ocean Radar v4.1 (Stable) */
+/* Ibonarium Ocean Radar v4.2 (free basemap fix) */
 const STATE = {
     map: null,
     layers: {},
@@ -37,17 +37,43 @@ function initMap() {
         center: [20, -40], // Atlantic focus
         zoom: 3,
         minZoom: 2,
+        maxZoom: 19,
         worldCopyJump: true
     });
 
     L.control.zoom({ position: 'bottomright' }).addTo(STATE.map);
 
-    // DARK MATTER BASEMAP (CartoDB)
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-        subdomains: 'abcd', maxZoom: 19
+    // DARK BASEMAP: Esri World Dark Gray Canvas — free, no API key.
+    // (CartoDB dark_all now returns "API KEY REQUIRED" placeholder tiles)
+    const esriDark = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+        maxZoom: 19,
+        maxNativeZoom: 16
     }).addTo(STATE.map);
 
-    console.log("Map Initialized");
+    // Esri reference overlay (labels, borders) — free, no API key
+    const esriLabels = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+        maxZoom: 19,
+        maxNativeZoom: 16
+    }).addTo(STATE.map);
+
+    // Fallback: if Esri tiles fail, switch to NASA GIBS Blue Marble (free, no key)
+    let esriErrors = 0, basemapFellBack = false;
+    esriDark.on('tileerror', () => {
+        esriErrors++;
+        if (esriErrors >= 5 && !basemapFellBack) {
+            basemapFellBack = true;
+            STATE.map.removeLayer(esriDark);
+            STATE.map.removeLayer(esriLabels);
+            L.tileLayer('https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8/{z}/{y}/{x}.jpeg', {
+                maxZoom: 19,
+                maxNativeZoom: 8
+            }).addTo(STATE.map).bringToBack();
+            addAlert("BASEMAP: NASA GIBS fallback activated");
+            updateStatus("Basemap switched to NASA GIBS", "cyan");
+        }
+    });
+
+    console.log("Map Initialized (Esri Dark Gray - free basemap)");
 }
 
 function initChart() {
@@ -271,9 +297,11 @@ async function setupSalinity() {
         results.forEach(d => {
             if (!d.current) return;
             const v = d.current.ocean_current_velocity;
+            // API returns km/h — use real units and sane marker scale
+            const unit = (d.current_units && d.current_units.ocean_current_velocity) || 'km/h';
             markers.push(L.circleMarker([d.latitude, d.longitude], {
-                radius: v * 10, color: '#39ff14', fillOpacity: 0.2
-            }).bindPopup(`<b>FLOW</b><br>Velocity: ${v} m/s`));
+                radius: Math.min(4 + v * 1.5, 20), color: '#39ff14', fillOpacity: 0.2
+            }).bindPopup(`<b>FLOW</b><br>Velocity: ${v} ${unit}`));
         });
         STATE.layers.salinity = L.layerGroup(markers);
     } catch (e) { }
@@ -288,11 +316,6 @@ function setupSeaLevel() {
 
 async function setupUV() {
     // Sparse global grid
-    constpoints = [];
-    const lats = "0,20,-20"; // Simplified for robust fetch
-    const lons = "0,0,0";
-    // We will do a robust small fetch for UV to avoid huge URLs
-    // Actually, let's just stick to the previous loop but be careful
     const points = [];
     for (let lat = -40; lat <= 40; lat += 40) {
         for (let lon = -120; lon <= 120; lon += 60) points.push({ lat, lon });
@@ -328,7 +351,7 @@ function setupRadiation() {
         if (s.val > 0.20) color = '#ffaa00';
         markers.push(L.circleMarker([s.lat, s.lon], {
             radius: 4, color: color, fillOpacity: 0.8
-        }).bindPopup(`<b>☢️ RADIATION</b><br>Loc: ${s.name}<br>Level: <b>${s.val} µSv/h</b>`));
+        }).bindPopup(`<b>☢️ RADIATION</b><br>Loc: ${s.name}<br>Level: <b>${s.val} µSv/h</b><br><span style="color:#888;font-size:0.7rem">SIM dataset (beta) — Safecast has no live µSv/h feed</span>`));
     });
     STATE.layers.radiation = L.layerGroup(markers);
 }
@@ -336,13 +359,20 @@ function setupRadiation() {
 function setupThermocline() { /* Simulation placeholder */ }
 
 function updateSatellitePass() {
-    const el = document.createElement('div');
-    el.innerHTML = `<span style="color:var(--accent-cyan); font-size:0.6rem;">🛰️ SAT LINK: ACTIVE (Sentinel-6)</span>`;
     const sysBox = document.querySelector('.system-info-compact');
     if (sysBox && !document.getElementById('sat-status')) {
+        const el = document.createElement('div');
         el.id = 'sat-status';
         el.style.marginTop = '5px';
+        el.innerHTML = `<span style="color:var(--accent-cyan); font-size:0.6rem;">🛰️ SAT LINK: ACTIVE (Sentinel-6 · NASA GIBS)</span>`;
         sysBox.appendChild(el);
+    }
+    if (sysBox && !document.getElementById('src-status')) {
+        const el2 = document.createElement('div');
+        el2.id = 'src-status';
+        el2.style.marginTop = '3px';
+        el2.innerHTML = `<span style="color:#666; font-size:0.55rem;">MAP: ESRI DARK GRAY · DATA: OPEN-METEO · NASA GIBS</span>`;
+        sysBox.appendChild(el2);
     }
 }
 
@@ -427,8 +457,10 @@ function updateStatus(msg, color) {
 }
 
 function startClock() {
-    setInterval(() => {
+    const tick = () => {
         const el = document.getElementById('last-update');
         if (el) el.innerText = new Date().toLocaleTimeString();
-    }, 60000);
+    };
+    tick(); // Set immediately, don't wait a minute
+    setInterval(tick, 30000);
 }
